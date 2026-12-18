@@ -13,6 +13,24 @@ const safeRead = (object, key) => {
   try { return object?.[key] } catch { return undefined }
 }
 
+const CORDIS_ROOT = Symbol.for('cordis.root')
+
+/**
+ * Return the self-referential Cordis root context without touching a removed
+ * `ctx.root` service getter. Cordis 4.2 exposes it at `ctx[Context.root]`
+ * (`Symbol.for('cordis.root')`); older hosts expose a plain `root` property.
+ * @param {object} ctx - candidate context
+ * @returns {object | undefined} the root context, or undefined when absent/invalid
+ */
+export function cordisRootOf(ctx) {
+  if (!isRecord(ctx)) return undefined
+  const symbolRoot = safeRead(ctx, CORDIS_ROOT)
+  if (isRecord(symbolRoot) && safeRead(symbolRoot, CORDIS_ROOT) === symbolRoot) return symbolRoot
+  const legacyRoot = safeRead(ctx, 'root')
+  if (isRecord(legacyRoot) && safeRead(legacyRoot, 'root') === legacyRoot) return legacyRoot
+  return undefined
+}
+
 /**
  * Return an opaque scope-tag state without reading or logging the tag itself.
  * dsh-scope stores its inherited tag at Symbol('dsh.scope'); the symbol name is
@@ -50,11 +68,8 @@ function contextCandidate(value, source) {
  */
 function hostEventContexts(ctx) {
   const current = contextCandidate(ctx, 'current')
-  const rootValue = safeRead(ctx, 'root')
-  const validRoot =
-    isRecord(rootValue)
-    && rootValue !== ctx
-    && safeRead(rootValue, 'root') === rootValue
+  const rootValue = cordisRootOf(ctx)
+  const validRoot = isRecord(rootValue) && rootValue !== ctx
   const root = validRoot ? contextCandidate(rootValue, 'root') : null
   return { current, root }
 }

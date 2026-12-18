@@ -5,6 +5,8 @@
 //
 // 能力检测失败只能降级对应能力，不得阻止通知与其他通道启动。
 
+import { cordisRootOf } from '../host-events.mjs'
+
 const isRecord = (value) => typeof value === 'object' && value !== null
 
 /** 每类事件在快照里最多保留的键数（有界，防诊断面膨胀）。 */
@@ -18,9 +20,12 @@ export const MAX_RECEIVED_EVENT_KEYS = 64
  * - unsupported: 无可用的 .on
  */
 export function detectEventsMode(ctx) {
-  const current = isRecord(ctx) && typeof ctx.on === 'function'
-  const root = isRecord(ctx) && isRecord(ctx.root) && ctx.root !== ctx
-    && ctx.root.root === ctx.root && typeof ctx.root.on === 'function'
+  const hasOn = (value) => {
+    try { return isRecord(value) && typeof value.on === 'function' } catch { return false }
+  }
+  const current = hasOn(ctx)
+  const rootValue = cordisRootOf(ctx)
+  const root = rootValue !== undefined && rootValue !== ctx && hasOn(rootValue)
   if (current && root) return 'dual'
   if (root) return 'root'
   if (current) return 'current'

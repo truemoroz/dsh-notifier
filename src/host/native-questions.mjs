@@ -54,6 +54,15 @@ function normalizeOptions(options) {
   return { labels, detail: descriptions.join('\n') }
 }
 
+/** Only mirror questions the remote ledger can represent without losing their decision semantics. */
+function canMirrorQuestions(questions) {
+  return questions.length > 0 && questions.every((question) => {
+    if (question?.intent != null) return false
+    const count = normalizeOptions(question?.options).labels.length
+    return count >= 2 && count <= 5
+  })
+}
+
 /**
  * 创建宿主原生提问桥。
  * @param {object} deps
@@ -87,7 +96,7 @@ export function createNativeQuestionBridge(deps = {}) {
    */
   async function hostAsk(request, execOptions = null) {
     const questions = Array.isArray(request?.questions) ? request.questions : []
-    if (questions.length === 0) return { answers: [] }
+    if (!canMirrorQuestions(questions)) return { answers: [] }
     const normalized = questions.map((question) => {
       const options = normalizeOptions(question?.options)
       return {
@@ -160,8 +169,7 @@ export function createNativeQuestionBridge(deps = {}) {
    *    请求的后续问题不再开（router 循环头 aborted 检查）。绝不迟推卡。
    *  - 下游先 reject（GUI answerer 异常 / headless 宿主无 answerer 的 NO_PROVIDER）
    *    → 不判死整场 race：下游转为永不 settle，等手机/管理台作答兜底。
-   *  - 空请求 / 无入站交互通道（canDeliver 假）→ 原样透传 next()，GUI-only 宿主
-   *    行为与未装本插件时完全一致。
+    *  - Unsupported questions and missing transports pass through to next(), leaving the GUI as the answerer.
    * next() 至多调用一次（nextCalled 哨兵）；拦截器任何异常透传下游或返回空答案，
    * 绝不让宿主提问被静默吞掉。
    */
@@ -173,14 +181,16 @@ export function createNativeQuestionBridge(deps = {}) {
     }
     try {
       const questions = Array.isArray(request?.questions) ? request.questions : []
-      if (questions.length === 0 || canDeliver() !== true) return downstreamOnce()
+      if (!canMirrorQuestions(questions) || request?.signal?.aborted === true || canDeliver(request) !== true) return downstreamOnce()
       // 拦截器范围取消信号：GUI 先答时 abort（收尾语义全部在 askQuestions 侧落地）。
       const controller = new AbortController()
+      const signal = request.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, request.signal])
+      const downstream = downstreamOnce()
       // hostAsk 全捕获（内部 catch → 空答案），此处再兜一层防御：绝不让 race 因本侧 reject。
-      const telegramAnswer = Promise.resolve().then(() => hostAsk(request, { signal: controller.signal }))
+      const telegramAnswer = Promise.resolve().then(() => hostAsk(request, { signal }))
         .catch(() => ({ answers: (Array.isArray(request?.questions) ? request.questions : [])
           .map((question) => ({ id: String(question?.id ?? ''), selected: [] })) }))
-      const downstream = downstreamOnce()
+        .then((answer) => answer.answers.some((item) => item.selected.length > 0 || Boolean(item.custom)) ? answer : downstream)
       // 输家卫生（两向）：原始 downstream 的 rejection 在此消费，绝不未处理；
       // race 内的派生 promise 对 rejection 转「永不 settle」——下游失败（GUI 异常 /
       // headless NO_PROVIDER）不判死提问，手机/管理台仍可作答。

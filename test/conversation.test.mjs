@@ -16,11 +16,12 @@ function tempPath() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function makeAgent(id, status = 'idle') {
+function makeAgent(id, status = 'idle', origin = 'user') {
   const calls = { followup: [], inject: [], steer: [], cancel: [] }
   return {
     id,
     status,
+    session: { id, header: origin === undefined ? {} : { origin } },
     calls,
     followup: (msg) => calls.followup.push(msg),
     inject: (msg) => calls.inject.push(msg),
@@ -30,7 +31,7 @@ function makeAgent(id, status = 'idle') {
 }
 
 /** rig：真实 bus/store + 假 ctx.agents + 回执 spy。 */
-function makeRig({ agents = [], mergeWindowMs = 30, status, roots, control = null } = {}) {
+function makeRig({ agents = [], mergeWindowMs = 30, status, control = null } = {}) {
   const store = createStore(tempPath())
   const bus = createInboundBus({ allowUsers: ['42'], store })
   const handlers = {}
@@ -39,7 +40,6 @@ function makeRig({ agents = [], mergeWindowMs = 30, status, roots, control = nul
     agents: {
       get: (id) => agentMap.get(id),
       list: () => [...agentMap.values()],
-      ...(roots !== undefined ? { roots: () => roots } : {}),
     },
     on: (event, handler) => {
       ;(handlers[event] ??= []).push(handler)
@@ -383,11 +383,12 @@ test('agent/disposed 载荷形态 { agent } 同样解包（#4）：默认目标�
   rig.dispose()
 })
 
-// 后台 subagent 同样触发 agent/created；宿主暴露 ctx.agents.roots() 时只追踪根 agent。
-test('subagent 不劫持默认投递目标（#4）：roots() 存在时被过滤', async () => {
+// 后台 subagent 同样触发 agent/created；DSH 0.3.0 移除 roots()/isOwnedBy()，
+// 以 agents.get() 精确实例 + Session origin 判定只追踪根 agent。
+test('subagent 不劫持默认投递目标（#4）：Session origin=subagent 被过滤', async () => {
   const root = makeAgent('root-1', 'idle')
-  const subagent = makeAgent('sub-1', 'running')
-  const rig = makeRig({ agents: [root, subagent], roots: [root] })
+  const subagent = makeAgent('sub-1', 'running', 'subagent')
+  const rig = makeRig({ agents: [root, subagent] })
   rig.fire('agent/created', { agent: root })
   rig.fire('agent/created', { agent: subagent }) // 后台 subagent 晚到：不得覆盖 root-1
   rig.userSays('继续')
@@ -397,13 +398,26 @@ test('subagent 不劫持默认投递目标（#4）：roots() 存在时被过滤'
   rig.dispose()
 })
 
-// 老宿主没有 ctx.agents.roots()：退化为全量追踪（解包修复仍生效，不因缺 API 崩溃）。
-test('老宿主无 roots() API：全量追踪降级（#4），不抛错', async () => {
+// 宿主无 roots() API：只按 agents.get + origin 判定，不因缺 API 崩溃。
+test('宿主无 roots() API：按 agents.get + origin 追踪，不抛错', async () => {
   const agent = makeAgent('s1', 'idle')
-  const rig = makeRig({ agents: [agent] }) // ctx.agents 无 roots
+  const rig = makeRig({ agents: [agent] })
   rig.fire('agent/created', { agent })
   rig.userSays('继续')
   await sleep(60)
   assert.equal(agent.calls.followup.length, 1)
+  rig.dispose()
+})
+
+test('detached agent/created 实例不劫持默认投递目标', async () => {
+  const live = makeAgent('live-1', 'idle')
+  const detached = makeAgent('detached-1', 'idle')
+  const rig = makeRig({ agents: [live] })
+  rig.fire('agent/created', { agent: live })
+  rig.fire('agent/created', { agent: detached })
+  rig.userSays('继续')
+  await sleep(60)
+  assert.equal(live.calls.followup.length, 1)
+  assert.equal(detached.calls.followup.length, 0)
   rig.dispose()
 })

@@ -38,6 +38,7 @@ const DEFAULT_FACTORIES = Object.freeze({
  *   dingtalkOk?: boolean, dingtalkResolved?: object|null,
  *   bus: object, vault: object, store: object, identity: object,
  *   actions: object|null, questions: object|null, control: object,
+ *   telegramInbox?: object|null,
  *   allowUsers?: string[], telegramReadyMessage?: () => string,
  *   logger?: object, warn?: (message: string) => void,
  *   factories?: object, resolveWechat?: Function
@@ -56,6 +57,7 @@ export function createInboundChannelRegistry(deps = {}) {
     wechatWanted = false, wechatRaw = {},
     dingtalkOk = false, dingtalkResolved = null,
     bus, vault, store, identity, actions = null, questions = null, control,
+    telegramInbox = null,
     strings = null, // lang 文案表（stringsOf(lang)）：透传给各渠道适配器
     allowUsers = [], telegramReadyMessage = () => 'inbound 已启动：telegram 长轮询', logger = null,
     warn = () => {}, factories = {}, resolveWechat = resolveWechatInboundConfig,
@@ -103,7 +105,7 @@ export function createInboundChannelRegistry(deps = {}) {
         notifyChatIds,
         accountId: tgRaw.accountId,
       },
-      bus, vault, store, logger, identity, actions, questions, control, strings,
+      bus, vault, store, logger, identity, actions, questions, control, strings, inbox: telegramInbox,
     }, telegramReadyMessage)
   }
 

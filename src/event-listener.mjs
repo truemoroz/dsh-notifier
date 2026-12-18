@@ -15,6 +15,16 @@ import { guardTargets } from './inbound/target-guard.mjs'
 import { maskSecrets, normalizeRedaction, MINIMAL_EXCERPT_CHARS } from './redact.mjs'
 // lang: 'zh' | 'en' 自动推送文案表（未知值回落 zh）
 import { stringsOf } from './strings.mjs'
+// True-idle (opt-in): root-only, waits for child/goal/job work, suppresses
+// meow-memory background turns, and builds compact Telegram titles.
+import {
+  createIdleFeature,
+  idleIntentOf,
+  idleMessageOf,
+  idleTelegramOptionsOf,
+  isSubagentSession,
+  sessionLabelOf,
+} from './idle-notifier.mjs'
 
 /** 取会话所属工作区名：cwd 末段，否则 session id。 */
 export function workspaceNameOf(session) {
@@ -253,6 +263,13 @@ export function createTrailingDebounce(windowMs = 10000, { maxKeys = 256, onOver
       pending.clear()
       return triggered
     },
+    /** 取消单个 key 的待发任务（不触发）。 */
+    cancel(key) {
+      const timer = timers.get(key)
+      if (timer !== undefined) clearTimeout(timer)
+      timers.delete(key)
+      pending.delete(key)
+    },
     pendingCount() {
       return pending.size
     },
@@ -280,6 +297,8 @@ export function createTrailingDebounce(windowMs = 10000, { maxKeys = 256, onOver
  *     才创建），先例 = tool-register 的 channelTypes: () => ...。缺省 = 永不带按钮（v0.4.0 行为）。
  * @param {() => object[]} [wiring.interactive]
  *   - 交互通道原始实例列表惰性 getter（sendActionCard 的投递面）。缺省 = 永不带按钮。
+ * @param {{ get?: (session: object) => { title?: string } | undefined }} [wiring.sessionTitle]
+ *   - Host session title 服务测试/兼容注入口；缺省从 ctx.sessionTitle 获取。
  * @returns 反注册函数。
  */
 export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) {
@@ -290,6 +309,9 @@ export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) 
   const router = wiring.router ?? null
   const registry = wiring.registry ?? null
   const busFn = typeof wiring.bus === 'function' ? wiring.bus : null
+  const sessionTitle = wiring.sessionTitle ?? (() => {
+    try { return ctx?.get?.('sessionTitle', false) ?? ctx?.sessionTitle ?? null } catch { return null }
+  })()
   // v0.5 动作闭环（全可选、惰性求值；调用点自带 try/catch + null 判定）
   const actionsFn = typeof wiring.actions === 'function' ? wiring.actions : null
   const interactiveFn = typeof wiring.interactive === 'function' ? wiring.interactive : null
@@ -457,12 +479,16 @@ export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) 
     // v0.5 状态上报文案组装：turn/start / longRunning / stall 三类 intent 的正文
     // 需要 workspace / 运行时长 / 最近输出，intent 纯函数不持有这些，push 侧组装。
     let message
+    let sessionLabel = ''
     if (intent.event === 'turn/start') {
       message = intentToMessage(intent, { assistantText: '', config: resolvedConfig })
       message.content = workspaceNameOf(session)
     } else if (intent.event === 'longRunning' || intent.event === 'stall') {
       message = intentToMessage(intent, { assistantText: '', config: resolvedConfig })
       message.content = composeStatusBody(intent, session)
+    } else if (intent.event === 'agent/idle') {
+      sessionLabel = sessionLabelOf(session, sessionTitle)
+      message = idleMessageOf(session, { sessionLabel, config: resolvedConfig })
     } else {
       // #32：turn/end 正文取有界缓存（assistant/message 事件到达时沉淀；不再读 session.events）
       const assistantText = intent.event === 'turn/end' ? assistantCache.get(String(session?.id ?? '')) : ''
@@ -482,14 +508,26 @@ export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) 
     if ((intent.event === 'stall' || intent.event === 'longRunning') && actionsFn !== null) {
       pushActionCard(session, message)
     }
-    return notifier.notifyAll(message, resolveOutboundOf(session)).catch((error) => {
+    const sendOptions = resolveOutboundOf(session)
+    if (intent.event === 'agent/idle') Object.assign(sendOptions, idleTelegramOptionsOf(sessionLabel))
+    return notifier.notifyAll(message, sendOptions).catch((error) => {
       warn(`自动推送失败: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
 
+  // True-idle (explicit opt-in via events.idle.enabled) also tracks per-session
+  // turn origins so meow-memory background turns never alert or cancel human ones.
+  const idleFeature = createIdleFeature(ctx, {
+    idle: events.idle,
+    onIdle: (agent) => push(idleIntentOf(agent), agent.session),
+    warn,
+  })
+
   const sessionListener = (session, event) => {
     if (!enabled) return
     if (session == null || event == null) return
+    // Delegated subagent sessions never drive user-facing notifications.
+    if (isSubagentSession(session)) return
     // v0.5：永远最先喂 tracker（独立于 intent 过滤——events.turnEnd 关闭或未知
     // reason.kind 静默时，turn 生命周期的建档/清档仍需发生，否则卡住判定失真）
     tracker.observe(session, event)
@@ -499,13 +537,18 @@ export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) 
     if (event.type === 'assistant/message') {
       assistantCache.set(String(session?.id ?? ''), assistantTextOf(event))
     }
+    const originState = idleFeature.observeSessionEvent(session, event)
+    if (originState?.cancelStart) debounce.cancel(`start:${session.id}`)
     // 用户活动信号：任何 user/* 事件（发消息/编辑）都证明人在键盘，取消宽限窗内待发打扰
     if (typeof event.type === 'string' && event.type.startsWith('user/')) {
-      grace.activity()
+      // meow-memory maintenance and injected DSH context are not human activity.
+      if (idleFeature.isHumanActivity(event)) grace.activity()
       return
     }
     const intent = intentOfSessionEvent(event, strings)
     if (intent === undefined) return
+    // A turn made only of meow-memory/DSH background input must stay silent.
+    if (intent.event === 'turn/end' && idleFeature.isBackgroundCompletion(session)) return
     if (!eventAllowed(intent)) return
     // G-18：approval/asked 即时推送键追加负载摘要（hash6(detail)——detail 由 toolName/
     // reason 构成）。宿主重放（同 session 同 seq）但负载不同（先请 toolA 后请 toolB）时
@@ -514,9 +557,10 @@ export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) 
     const key = intent.event === 'approval/asked' ? `${base}:${hash6(intent.detail)}` : base
     if (!dedup.test(key)) return
     if (intent.event === 'turn/end' || intent.event === 'turn/start') {
-      // turn/end 与 turn/start 共用同一防抖 key（session.id）：10s 内 start→end 连续
-      // 时后者替换前者（尾沿合并语义），只发「任务完成」一条；快速连续 turn 同理合并。
-      debounce.schedule(String(session.id), () => grace.schedule(String(session.id), () => push(intent, session)))
+      // start/end 分开记键：turn/end 会取消 start 待发（只发「任务完成」一条），
+      // 而后台记忆 turn 的 start 不会顶掉待发的人类 turn/end 通知。
+      const debounceKey = `${intent.event === 'turn/start' ? 'start' : 'end'}:${session.id}`
+      debounce.schedule(debounceKey, () => grace.schedule(String(session.id), () => push(intent, session)))
     } else {
       push(intent, session)
     }
@@ -526,6 +570,7 @@ export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) 
     if (!enabled) return
     if (events.agentError === false) return
     const agent = payload.agent
+    if (isSubagentSession(agent?.session)) return
     const agentId = agent?.id ?? agent?.session?.id
     if (agentId === undefined || agentId === null) return
     const key = `agent:${agentId}:${payload.turn ?? 0}:${payload.step ?? 0}`
@@ -567,6 +612,7 @@ export function createEventListener(ctx, notifier, resolvedConfig, wiring = {}) 
   return () => {
     const triggered = [...debounce.flush(), ...grace.flush()]
     tracker.dispose() // v0.5：清心跳/卡住定时器
+    idleFeature.dispose()
     disposeSession?.()
     disposeError?.()
     for (const dispose of extraDisposers) {

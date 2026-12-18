@@ -270,6 +270,16 @@ export function resolveConfig(config = {}) {
     },
     approval: rawEvents.approval !== false,
     agentError: rawEvents.agentError !== false,
+    // True-idle notifications are strictly opt-in: only an explicit
+    // `events.idle.enabled === true` subscribes to agent/status. The delay is
+    // clamped to at least 5s with a 30s default to avoid noisy notifications.
+    idle: (() => {
+      const delay = rawEvents.idle?.afterMs
+      return {
+        enabled: rawEvents.idle?.enabled === true,
+        afterMs: typeof delay === 'number' && Number.isFinite(delay) ? Math.max(5_000, delay) : 30_000,
+      }
+    })(),
     // ---- v0.5 状态上报三键（移动指挥中心）----
     // turnStart 默认关：桌面场景每 turn 一条「任务开始」是噪音；移动场景（发完任务
     // 即离开）建议显式开启。longRunning/stall 默认开：低噪高值（15min+ 长任务心跳 /

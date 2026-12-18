@@ -45,15 +45,60 @@ export function createNotifier(ctx, channels, options = {}) {
     try { options.onSend(record) } catch { /* audit failure never affects delivery */ }
   }
 
+  /**
+   * Telegram-only compact heading：标题以 ` — <label>` 结尾且 compactTitle 以 ` <label>` 结尾时，
+   * 仅 Telegram 用 compactTitle 替换标题，并给出标签在标题中的 UTF-16 码元区间（entities 偏移单位）。
+   * 其它渠道或标题不匹配时原样返回，不改变消息。
+   */
+  const compactTelegramOf = (type, msg, sendOptions) => {
+    if (type !== 'telegram') return { message: msg, bold: null }
+    const label = typeof sendOptions?.telegramBoldSessionLabel === 'string'
+      ? sendOptions.telegramBoldSessionLabel
+      : ''
+    const compactTitle = typeof sendOptions?.telegramCompactTitle === 'string'
+      ? sendOptions.telegramCompactTitle
+      : ''
+    if (label.length === 0) return { message: msg, bold: null }
+    let message = msg
+    if (compactTitle.endsWith(` ${label}`) && msg.title.endsWith(` — ${label}`)) {
+      message = { ...msg, title: compactTitle }
+    }
+    const start = message.title.endsWith(` ${label}`) ? message.title.length - label.length : -1
+    return {
+      message,
+      bold: start >= 0 ? { start, length: label.length } : null,
+    }
+  }
+
   /** 包装单渠道发送：分段开启且超预算时切段顺序送达，任一段失败即整体失败。 */
-  const sendOne = async (type, config, msg) => {
+  const sendOne = async (type, config, msg, sendOptions = {}) => {
     const adapter = ADAPTERS[type]
-    if (segment.enabled === false) return adapter.send(config, msg)
+    const { message, bold } = compactTelegramOf(type, msg, sendOptions)
+    const merged = message.title.length > 0 && message.content.length > 0
+      ? `${message.title}\n\n${message.content}`
+      : (message.title || message.content)
+    let cursor = 0
+    const sendPiece = (piece) => {
+      if (bold === null) return adapter.send(config, piece)
+      const prefix = piece.title.length > 0
+        ? ''
+        : (piece.content.match(/^（\d+\/\d+）/u)?.[0] ?? '')
+      const part = piece.title.length > 0 ? merged : piece.content.slice(prefix.length)
+      const from = cursor
+      cursor += part.length
+      const start = Math.max(from, bold.start)
+      const end = Math.min(cursor, bold.start + bold.length)
+      const format = merged.startsWith(part, from) && start < end
+        ? { boldRange: { offset: prefix.length + start - from, length: end - start } }
+        : undefined
+      return adapter.send(config, piece, format)
+    }
+    if (segment.enabled === false) return sendPiece(message)
     let last
     const outcome = await sendSegmented(async (piece) => {
-      last = await adapter.send(config, piece)
+      last = await sendPiece(piece)
       return last
-    }, msg, { maxCodepoints: segment.maxCodepoints })
+    }, message, { maxCodepoints: segment.maxCodepoints })
     if (outcome.error === null) return last
     if (outcome.sent > 0) {
       // v0.6.3：部分送达标记 noRetry——重试单元若仍是「整条消息」，已送达的
@@ -97,7 +142,7 @@ export function createNotifier(ctx, channels, options = {}) {
     }
     return track((async () => {
       try {
-        const sent = await sendOne(type, entry.config, normalized)
+        const sent = await sendOne(type, entry.config, normalized, sendOptions)
         const confirmed = confirmedOf(sent)
         const result = channelResult(type, 'sent')
         // delivered 是 legacy 别名（== accepted）；accepted/confirmed 才是有证据强度的语义。
@@ -130,7 +175,9 @@ export function createNotifier(ctx, channels, options = {}) {
    *    （未传/非数组 = 不过滤，全量广播——旧调用方零感知）。
    *  - quiet：true = 本次静音——不走任何渠道发送，但仍写通知账本（skipped 标 '(quiet)'）。
    * @param {object} msg - 通知消息（normalizeMessage 归一）。
-   * @param {{ channelTypes?: string[], quiet?: boolean }} [options] - v0.3.2 分流选项。
+   * @param {{ channelTypes?: string[], quiet?: boolean, source?: object,
+   *   telegramBoldSessionLabel?: string, telegramCompactTitle?: string }} [options]
+   *   - v0.3.2 分流选项；telegramBoldSessionLabel/telegramCompactTitle 仅影响 Telegram 的紧凑标题。
    */
   async function notifyAll(msg, sendOptions = {}) {
     const normalized = normalizeMessage(msg)
@@ -176,7 +223,7 @@ export function createNotifier(ctx, channels, options = {}) {
     const batch = targets.map(async (target) => {
       try {
         const sent = await sendWithRetry(
-          () => sendOne(target.type, target.entry.config, target.message),
+          () => sendOne(target.type, target.entry.config, target.message, sendOptions),
           { ...retry, onRetry: (attempt, error) => warn(`渠道 "${target.type}" 第 ${attempt} 次失败，准备重试: ${error instanceof Error ? error.message : String(error)}`) },
         )
         accepted.push(target.type)

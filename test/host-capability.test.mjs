@@ -91,6 +91,22 @@ test('host capability: provider-chain seam wins over fallback in the snapshot', 
   assert.equal(snapshot.questions.mode, 'provider-chain')
   assert.equal(snapshot.questions.webLocal, 'available')
 })
+
+test('host capability: Cordis 4.2 root symbol is detected and ctx.root is never read', () => {
+  const rootSymbol = Symbol.for('cordis.root')
+  const root = { on() {} }
+  root[rootSymbol] = root
+  assert.equal(detectEventsMode({ [rootSymbol]: root }), 'root')
+  assert.equal(detectEventsMode({ [rootSymbol]: root, on() {} }), 'dual')
+  const proxy = new Proxy({ on() {} }, {
+    get(target, prop, receiver) {
+      if (prop === 'root') throw new Error('cannot get property "root" without inject')
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  assert.doesNotThrow(() => detectEventsMode(proxy))
+  assert.equal(detectEventsMode(proxy), 'current')
+})
 // ---------- #27 readUserQuestions 防御读 ----------
 
 test('capability: readUserQuestions prefers non-throwing ctx.get and maps absence to null', async () => {

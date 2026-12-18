@@ -62,8 +62,8 @@ for (const [index, count] of documentedCounts.entries()) {
 // 首页元数据行版本门（2026-09-05 review 复查发现：README:28 曾停在 0.9.3/1478 漏网）：
 // 首页元数据版本必须与 package.json 一致，缺一即失败。
 const documentedVersions = [
-  one(readme, /dsh-notifier@(\d+\.\d+\.\d+)` ·/, 'README.md metadata version'),
-  one(readmeZh, /dsh-notifier@(\d+\.\d+\.\d+)` ·/, 'README.zh-CN.md metadata version'),
+  one(readme, /dsh-notifier-telegram@(\d+\.\d+\.\d+)` ·/, 'README.md metadata version'),
+  one(readmeZh, /dsh-notifier-telegram@(\d+\.\d+\.\d+)` ·/, 'README.zh-CN.md metadata version'),
 ]
 for (const [index, v] of documentedVersions.entries()) {
   check(v === version, `README metadata version #${index + 1} is ${v}, expected ${version}`)

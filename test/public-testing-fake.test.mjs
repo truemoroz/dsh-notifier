@@ -1,9 +1,9 @@
-// v0.11 Commit15 — 消费方测试工具 `dsh-notifier/testing`（ROADMAP W1 行为规格）。
+// Exercise the public testing export without importing its internal implementation.
 // `src/testing.mjs` 刻意不 import 内部实现，所以这里也从公共子路径导入，
 // 确保导出面本身就是消费方能拿到的那个面。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createFakeNotifier } from 'dsh-notifier/testing'
+import { createFakeNotifier } from 'dsh-notifier-telegram/testing'
 import { PUBLIC_API_VERSION } from '../src/public.mjs'
 
 test('testing fake: version mirrors the public notifier API version', () => {

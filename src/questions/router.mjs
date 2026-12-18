@@ -25,6 +25,7 @@
 // 军规：任何异常只丢当次提问（工具返回明确失败对象），绝不弄崩宿主。
 
 import { createHash, randomBytes } from 'node:crypto'
+import { basename } from 'node:path'
 import { stringsOf } from '../strings.mjs'
 import { normalizeInbound } from '../inbound/_contract.mjs'
 import { MESSAGE_PRIORITY } from '../inbound/bus.mjs'
@@ -83,6 +84,40 @@ function numberedHint(options, multiSelect, t) {
 }
 
 /**
+ * Resolve the session label used by Telegram question headings.
+ * Preference: explicit resolveSessionLabel → host sessionTitle projection → workspace
+ * cwd basename → session/agent id. Any failure falls back safely and never throws.
+ * @param {object} execContext - Tool/native question execution context.
+ * @param {{ sessionTitle?: object|Function|null, resolveSessionLabel?: Function|null }} [options]
+ * @returns {string} Trimmed label, or '' when no label can be resolved.
+ */
+function questionSessionLabel(execContext, { sessionTitle = null, resolveSessionLabel = null } = {}) {
+  const agent = execContext?.agent ?? null
+  const session = agent?.session ?? execContext?.session ?? null
+  if (typeof resolveSessionLabel === 'function') {
+    try {
+      const custom = resolveSessionLabel(session, agent, execContext)
+      if (typeof custom === 'string' && custom.trim() !== '') return custom.trim()
+    } catch { /* fall through to safe fallbacks */ }
+  }
+  if (session !== null && typeof session === 'object' && sessionTitle !== null && sessionTitle !== undefined) {
+    try {
+      const snapshot = typeof sessionTitle === 'function' ? sessionTitle(session) : sessionTitle?.get?.(session)
+      const title = typeof snapshot === 'string' ? snapshot : snapshot?.title
+      if (typeof title === 'string' && title.trim() !== '') return title.trim()
+    } catch { /* fall through to workspace/session fallback */ }
+  }
+  const cwd = session?.header?.cwd
+  if (typeof cwd === 'string' && cwd.length > 0) {
+    const name = basename(cwd)
+    if (name !== '') return name
+  }
+  const fallbackId = session?.id ?? agent?.id ?? execContext?.session?.id
+  if (fallbackId !== undefined && fallbackId !== null && String(fallbackId).trim() !== '') return String(fallbackId).trim()
+  return ''
+}
+
+/**
  * 创建远程提问桥。
  * @param {object} deps
  * @param {ReturnType<typeof import('../inbound/bus.mjs').createInboundBus>} deps.bus
@@ -94,12 +129,18 @@ function numberedHint(options, multiSelect, t) {
  *   owner 可代答；缺失/异常 fail-closed。exact/onChannel 属当事人级命中，不查 identity）
  * @param {object} [deps.logger]
  * @param {{ timeoutMs?: number, escalation?: { enabled?: boolean, stages?: object[] } }} [deps.config]
+ * @param {{ get?: (session: object) => { title?: string } | undefined } | Function} [deps.sessionTitle]
+ *   - Optional host session title projection used for Telegram question headings; failures fall back safely.
+ * @param {(session: object|null, agent: object|null, execContext: object) => string} [deps.resolveSessionLabel]
+ *   - Optional explicit session label resolver; overrides sessionTitle when provided.
  * @param {object} [strings] - stringsOf(lang) 全文案表（读 `questions` 节；缺省 zh 兜底）。
  */
 export function createQuestionBridge(deps, strings) {
   const { bus, vault, store, notifier, identity } = deps
   const logger = deps.logger ?? null
   const config = deps.config ?? {}
+  const sessionTitle = deps.sessionTitle ?? null
+  const resolveSessionLabel = typeof deps.resolveSessionLabel === 'function' ? deps.resolveSessionLabel : null
   // 手机可见文案：strings.questions 节（缺省 zh 兜底，既有调用方零感知）。
   const t = strings?.questions ?? ZH_QUESTIONS
   const defaultTimeoutMs = Math.max(1000, Number(config.timeoutMs) || 300000)
@@ -292,13 +333,20 @@ export function createQuestionBridge(deps, strings) {
   }
 
   /** 推一个问题：选项卡片为主（单选按钮），编号文案只发卡片未送达的渠道（兜底）。 */
-  async function pushQuestion(qKey, token, question, allowChats = null, isCancelled = null) {
-    const title = t.cardTitle(String(question.question).slice(0, 60))
+  async function pushQuestion(qKey, token, question, allowChats = null, isCancelled = null, sessionLabel = '') {
+    const questionText = String(question.question ?? '')
+    const title = t.cardTitle(questionText.slice(0, 60))
     const context = String(question.context ?? '').trim()
+    const tag = question.multiSelect === true ? t.multiSelectTag : t.singleSelectTag
     const content = [
       context !== '' ? context : t.noContextPrompt,
-      question.multiSelect === true ? t.multiSelectTag : t.singleSelectTag,
+      tag,
     ].join('\n')
+    const label = typeof sessionLabel === 'string' ? sessionLabel.trim() : ''
+    const telegramTitle = label !== '' ? label : title
+    const telegramContent = label !== ''
+      ? [questionText, content].filter((part) => part !== '').join('\n\n')
+      : content
     const options = question.options.map((option) => option.label)
     const isMulti = question.multiSelect === true
     const pushedTo = []
@@ -322,10 +370,11 @@ export function createQuestionBridge(deps, strings) {
       for (const target of kept) {
         if (typeof isCancelled === 'function' && isCancelled() === true) break
         // 多选暂无卡片形态（飞书表单回调未实测，规划书风险项）：通道返回 null → 编号兜底
+        const isTelegram = inbound.channel === 'telegram'
         const card = await inbound.sendQuestionCard({
           chatId: target.chatId,
-          title,
-          content,
+          title: isTelegram ? telegramTitle : title,
+          content: isTelegram ? telegramContent : content,
           qKey,
           token,
           options,
@@ -488,9 +537,169 @@ export function createQuestionBridge(deps, strings) {
     return settle(qKey, row, optIdxes, via, userId)
   }
 
+  const telegramAccountOf = (value) => String(value ?? '').trim() || 'default'
+
+  /** Find the ledger row whose pushedTo card matches the exact replied-to Telegram message. */
+  function findTelegramReplyCard(envelope) {
+    if (envelope?.channel !== 'telegram') return null
+    const messageId = envelope.replyToMessageId
+    if (messageId === undefined || messageId === null || String(messageId) === '') return null
+    const chatId = envelope.chatId !== undefined && envelope.chatId !== null ? String(envelope.chatId) : ''
+    if (chatId === '') return null
+    let found = null
+    for (const key of core.scanKeys()) {
+      const row = core.get(key)
+      if (row === null || row === undefined || !Array.isArray(row.pushedTo)) continue
+      const target = row.pushedTo.find((item) => (
+        String(item?.channel ?? '') === 'telegram'
+        && String(item?.chatId ?? '') === chatId
+        && telegramAccountOf(item?.accountId) === telegramAccountOf(envelope.accountId)
+        && String(item?.messageId ?? '') === String(messageId)
+      ))
+      if (target === undefined) continue
+      if (found === null || (core.isPending(row) && !core.isPending(found.row))) found = { key, row, target }
+    }
+    return found
+  }
+
+  /**
+   * Telegram exact-card reply: a reply to a specific question card selects that
+   * card's ledger row only (never latest-pending). Supports numbers, option labels,
+   * and direct custom text. Unknown/stale marked card replies are consumed with
+   * feedback so they never reach conversation or another question.
+   */
+  function handleTelegramCardReply(envelope) {
+    if (envelope?.channel !== 'telegram') return false
+    const marked = envelope.replyToQuestionCard === true
+    const hasReply = envelope.replyToMessageId !== undefined && envelope.replyToMessageId !== null
+      && String(envelope.replyToMessageId) !== ''
+    if (!marked && !hasReply) return false
+    const sendFeedback = (message) => {
+      const inbound = interactiveEntries().find((entry) => entry.channel === envelope.channel
+        && telegramAccountOf(entry.accountId) === telegramAccountOf(envelope.accountId))
+      if (inbound !== undefined) void inbound.sendText(envelope.chatId, message).catch(() => {})
+    }
+    const matched = findTelegramReplyCard(envelope)
+    if (matched === null) {
+      if (!marked) return false
+      sendFeedback(t.answeredOrExpired)
+      return true
+    }
+    if (String(matched.target?.userId ?? '') !== String(envelope.userId ?? '')) {
+      sendFeedback(t.goOriginalChat)
+      return true
+    }
+    if (!core.isPending(matched.row)) {
+      sendFeedback(t.answeredOrExpired)
+      return true
+    }
+    if (deps.control === null || deps.control === undefined) {
+      sendFeedback(t.alreadyAnsweredFirstWin)
+      return true
+    }
+    const key = matched.key
+    const row = matched.row
+    const options = Array.isArray(row.options) ? row.options.map(String) : []
+    const text = String(envelope.text ?? '').trim()
+    const tokens = text.split(/[,，、;；\s]+/).filter(Boolean)
+    let optIdxes = null
+    if (tokens.length > 0 && tokens.every((token) => /^\d{1,2}$/.test(token))) {
+      const nums = [...new Set(tokens.map(Number))]
+      const idxs = nums.map((num) => num - 1)
+      const outOfRange = idxs.some((idx) => idx < 0 || idx >= options.length)
+      const wrongMultiplicity = row.multiSelect !== true && nums.length !== 1
+      if (outOfRange || wrongMultiplicity) {
+        const why = wrongMultiplicity
+          ? t.singleOnlyHint
+          : t.outOfRangeHint(options.length, row.multiSelect === true)
+        sendFeedback(t.wrongNumberEcho(why, numberedHint(options, row.multiSelect === true, t)))
+        return true
+      }
+      optIdxes = idxs
+    } else if (text !== '') {
+      const whole = options.findIndex((label) => label.trim() === text)
+      if (whole >= 0) {
+        optIdxes = [whole]
+      } else {
+        const parts = text.split(/[,，、;；\n]+/).map((part) => part.trim()).filter(Boolean)
+        if (parts.length > 1) {
+          const idxs = []
+          let allLabels = true
+          for (const part of parts) {
+            const idx = options.findIndex((label) => label.trim() === part)
+            if (idx < 0) { allLabels = false; break }
+            idxs.push(idx)
+          }
+          if (allLabels) {
+            const unique = [...new Set(idxs)]
+            if (row.multiSelect !== true && unique.length !== 1) {
+              sendFeedback(t.wrongNumberEcho(t.singleOnlyHint, numberedHint(options, row.multiSelect === true, t)))
+              return true
+            }
+            optIdxes = unique
+          }
+        }
+      }
+    }
+    if (optIdxes !== null) {
+      const via = `${envelope.channel}:reply`
+      const verdict = deps.control.handle({
+        eventId: String(envelope.messageId ?? ''),
+        command: 'question-answer',
+        qKey: key,
+        channel: envelope.channel,
+        accountId: envelope.accountId,
+        chatId: envelope.chatId,
+        chatType: envelope.chatType,
+        userId: envelope.userId,
+        via,
+        optIdxes,
+        trusted: true,
+      })
+      if (verdict.ok === true || verdict.status === 'accepted') {
+        const settled = ledger.get(key)
+        const answers = Array.isArray(settled?.answers) ? settled.answers : []
+        sendFeedback(t.answeredWithLabels(answers))
+      } else {
+        sendFeedback(verdict.message ?? t.answeredOrExpired)
+      }
+      return true
+    }
+    const answer = text.replace(/^答[:：]\s*/, '').trim()
+    if (answer === '') {
+      sendFeedback(t.emptyCustomAnswer)
+      return true
+    }
+    const precheck = sanitizeAnswerText(answer)
+    if (precheck.tooLong) {
+      sendFeedback(t.answerTooLong(ANSWER_MAX_CODEPOINTS))
+      return true
+    }
+    const verdict = deps.control.handle({
+      eventId: String(envelope.messageId ?? ''),
+      command: 'question-answer',
+      qKey: key,
+      channel: envelope.channel,
+      accountId: envelope.accountId,
+      chatId: envelope.chatId,
+      chatType: envelope.chatType,
+      userId: envelope.userId,
+      via: `${envelope.channel}:text`,
+      trusted: true,
+      settle: () => settleText(key, answer, envelope),
+    })
+    if (verdict.ok === true || verdict.status === 'accepted') {
+      sendFeedback(t.answeredCustom(answer))
+    } else {
+      sendFeedback(verdict.message ?? t.alreadyAnsweredFirstWin)
+    }
+    return true
+  }
+
   // Button callbacks carry an explicit qKey/token. They never use the
   // "latest pending" fallback, so concurrent questions cannot cross-talk.
   function handleCardAction(envelope) {
+    if (handleTelegramCardReply(envelope) === true) return true
     const action = envelope?.questionAction
     if (action === null || typeof action !== 'object') return false
     const qKey = String(action.qKey ?? '')
@@ -979,6 +1188,7 @@ export function createQuestionBridge(deps, strings) {
     const results = []
     let allAnswered = true
     const agentId = execContext?.agent?.id ?? execContext?.agent?.session?.id ?? execContext?.session?.id ?? null
+    const sessionLabel = questionSessionLabel(execContext, { sessionTitle, resolveSessionLabel })
     for (const question of questions) {
       if (disposed || execContext.signal?.aborted === true) {
         results.push({ question: String(question?.question ?? ''), answered: false, reason: 'stopped' })
@@ -1047,7 +1257,7 @@ export function createQuestionBridge(deps, strings) {
         let escalationTargets = []
         const runPush = async () => {
           if (deliverySettled) return // 取消/终态后不再启动投递
-          const pushResult = await pushQuestion(qKey, token, question, allowChats, () => deliverySettled)
+          const pushResult = await pushQuestion(qKey, token, question, allowChats, () => deliverySettled, sessionLabel)
           // 临界窗口：终态先到（用户在 webFirstMs 边缘作答）——pushedTo 仍落账，供
           // markResolved 更新已推卡片；但不再启动 Stage 2 升级。
           pushedTo = pushResult.pushedTo

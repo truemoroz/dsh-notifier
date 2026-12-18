@@ -4,6 +4,7 @@
 //    · ap:<decision>:<approvalKey>:<token> —— 审批按钮（bus.decide）
 //    · ac:<actionKey>:<token> —— v0.5 动作按钮（actions.dispatch，如「停止任务」）
 //    · aq:<qKey>:<idx>:<token> —— v0.8 提问作答按钮（questions.decide）
+//  - forward message：白名单内的转发者将消息保存到独立 inbox，绝不进入命令/提问/会话链路
 //  - message 文本：走 bus 白名单 + 去重后交给 conversation router
 //  - offset cursor 持久化（store），重启不重复消费
 // 军规：轮询循环里的任何异常只退避重试，绝不弄崩宿主；stop() 干净退出。
@@ -15,6 +16,7 @@ import { stripCommandMention } from './commands.mjs'
 import { verdictFailureText, cardMissingText } from './verdict-text.mjs'
 import { stringsOf } from '../strings.mjs'
 import { setDurable } from './store.mjs'
+import { isTelegramForward } from './telegram-inbox.mjs'
 
 const DEFAULT_API_BASE = 'https://api.telegram.org'
 const POLL_TIMEOUT_S = 25
@@ -32,6 +34,20 @@ const DEFAULT_ERROR_BACKOFF_MS = 5000
 const TG_TEXT_LIMIT = 4096
 
 /**
+ * Recognize Telegram question cards (legacy reply-card format and current card format),
+ * not every bot message starting with a question mark.
+ * @param {unknown} text - Bot message text being replied to.
+ * @returns {boolean} True when the text is a question card.
+ */
+export function isTelegramQuestionCardText(text) {
+  return typeof text === 'string'
+    && (/^❓ [^\n]+\n\d+\/\d+ · /u.test(text)
+      || /^❓ (?:提问：|Question: )[^\n]*\n\n/u.test(text)
+      || (/^❓ [^\n]+\n\n/u.test(text)
+        && /\n(?:（单选）|（多选）|\(single-select\)|\(multi-select\))\s*$/u.test(text)))
+}
+
+/**
  * 创建 Telegram 入站通道。
  * @param {object} options
  * @param {{ botToken: string, apiBase?: string, notifyChatIds?: (string|number)[] }} options.config
@@ -43,13 +59,15 @@ const TG_TEXT_LIMIT = 4096
  *   - v0.5 动作分发器（可空：缺省时 ac: 回调分支不存在，行为与 v0.4.0 一致）
  * @param {object} [options.questions]
  *   - v0.8 提问桥裁决入口（可空：缺省时 aq: 回调分支不存在，行为与 v0.7 一致）
+ * @param {{ save: Function }} [options.inbox] - Telegram forwards inbox (required when forwards arrive;
+ *   missing inbox fails loud so the update is retried instead of silently dropped)
  * @param {typeof fetch} [options.fetchImpl] - 测试注入
  * @param {number} [options.errorBackoffMs=5000] - 轮询异常退避（测试可缩短）
  * @param {number} [options.callbackTtlMs] - 按钮短引用有效期（缺省 15min，略长于 token TTL）
  * @param {object} [options.strings] - stringsOf(lang) 全文案表（读 `telegram` 节，跨节复用
  *   verdict/actions/questions；缺省回落 zh——须先在 strings.mjs 落 `telegram` 节）
  */
-export function createTelegramInbound({ config, bus, vault, store = null, logger = null, fetchImpl, errorBackoffMs, actions = null, callbackTtlMs, identity = null, questions = null, control = null, accountId = null, strings = null } = {}) {
+export function createTelegramInbound({ config, bus, vault, store = null, logger = null, fetchImpl, errorBackoffMs, actions = null, callbackTtlMs, identity = null, questions = null, control = null, accountId = null, strings = null, inbox = null } = {}) {
   const STRINGS = strings ?? stringsOf()
   const t = STRINGS.telegram
   const apiBase = (config.apiBase || DEFAULT_API_BASE).replace(/\/+$/, '')
@@ -270,6 +288,15 @@ export function createTelegramInbound({ config, bus, vault, store = null, logger
       return
     }
     const message = update.message
+    if (isTelegramForward(message)) {
+      // The authenticated forwarder, not the original author, must be whitelisted.
+      // Intercept before question/approval/conversation handlers, including command-like forwards.
+      const userId = String(message.from?.id ?? '')
+      if (bus.allows?.('telegram', userId, resolvedAccountId) !== true) return
+      if (inbox === null) throw new Error('Telegram inbox is unavailable')
+      inbox.save(message, { accountId: resolvedAccountId })
+      return
+    }
     if (message?.text !== undefined) {
       // v0.7：chatType 透传（/pair 私聊判定）；accept 返回值消费——拒绝/命令回执不再已读不回
       // G-06：群聊命令 '/cmd@BotName args' 在 envelope 构造处剥掉命令词 @ 后缀——
@@ -282,6 +309,10 @@ export function createTelegramInbound({ config, bus, vault, store = null, logger
         chatId: String(message.chat?.id ?? ''),
         chatType: String(message.chat?.type ?? ''),
         messageId: `msg:${message.message_id}:${message.chat?.id ?? ''}`,
+        ...(message.reply_to_message?.message_id == null ? {} : { replyToMessageId: message.reply_to_message.message_id }),
+        ...(message.reply_to_message?.from?.is_bot === true
+          && isTelegramQuestionCardText(message.reply_to_message?.text)
+          ? { replyToQuestionCard: true } : {}),
         text: stripCommandMention(String(message.text)),
       }
       const result = bus.accept(envelope)
@@ -478,10 +509,16 @@ export function createTelegramInbound({ config, bus, vault, store = null, logger
         { text: t.skipButton, callback_data: `r:${skipRef}` },
       ])
       try {
+        const cardText = clampTelegramText(`❓ ${title}\n\n${content}`)
+        const titleText = String(title ?? '')
+        const titleEntities = titleText !== '' && 2 + titleText.length <= cardText.length
+          ? [{ type: 'bold', offset: 2, length: titleText.length }]
+          : []
         const result = await api('sendMessage', {
           chat_id: chatId,
           // P1-1：提问 context 无上游上限（ask_user 入参直传），统一过 4096 钳制
-          text: clampTelegramText(`❓ ${title}\n\n${content}`),
+          text: cardText,
+          ...(titleEntities.length === 0 ? {} : { entities: titleEntities }),
           reply_markup: { inline_keyboard: rows }, // 一选项一行，手机端可读；末行 ✍️/⏭ 辅助双钮
         })
         return { messageId: result?.message_id }
@@ -543,6 +580,18 @@ export function createTelegramInbound({ config, bus, vault, store = null, logger
         warn(`回执发送失败: ${error instanceof Error ? error.message : String(error)}`)
         return false
       }
+    },
+
+    /** Send a question and return its Telegram message id for exact reply correlation.
+     *  The session label is bolded through entities, never Markdown parse_mode. */
+    async sendQuestionMessage({ chatId, text, sessionLabel }) {
+      const offset = sessionLabel ? text.indexOf(sessionLabel) : -1
+      const result = await api('sendMessage', {
+        chat_id: chatId,
+        text,
+        ...(offset < 0 ? {} : { entities: [{ type: 'bold', offset, length: sessionLabel.length }] }),
+      })
+      return { messageId: result?.message_id }
     },
 
     /** v0.7 三级解析：绑定成员 → 配置 notifyChatIds（正数=用户）→（无全局回落，

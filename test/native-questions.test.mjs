@@ -155,8 +155,8 @@ test('native questions: hostAsk maps unanswered and custom text answers', async 
   bridge.attach()
   const answer = await service.recorded().ask({
     questions: [
-      { id: 'a', question: '超时问题', options: [{ label: '是' }] },
-      { id: 'b', question: '自定义', options: [{ label: '默认' }] },
+      { id: 'a', question: '超时问题', options: [{ label: '是' }, { label: '否' }] },
+      { id: 'b', question: '自定义', options: [{ label: '默认' }, { label: '其他' }] },
     ],
   })
   assert.deepEqual(answer, { answers: [{ id: 'a', selected: [] }, { id: 'b', selected: [], custom: '我想自定义' }] })
@@ -171,7 +171,7 @@ test('native questions: hostAsk never swallows the host even when the bridge thr
     }),
   })
   bridge.attach()
-  const answer = await service.recorded().ask({ questions: [{ id: 'a', question: 'q', options: [{ label: 'x' }] }] })
+  const answer = await service.recorded().ask({ questions: [{ id: 'a', question: 'q', options: [{ label: 'x' }, { label: 'y' }] }] })
   assert.deepEqual(answer, { answers: [{ id: 'a', selected: [] }] })
 })
 
@@ -319,6 +319,44 @@ test('native questions: empty questions pass through to next()', async () => {
   const result = await handler({ questions: [] }, () => { nextCalls += 1; return Promise.resolve({ answers: [] }) })
   assert.deepEqual(result, { answers: [] })
   assert.equal(nextCalls, 1)
+})
+
+test('native questions: permission, plan review and free-form-only requests stay in Web', async () => {
+  const ctx = fakeWaterfallCtx()
+  let phoneCalls = 0
+  const bridge = createNativeQuestionBridge({
+    ctx,
+    questionBridge: fakeQuestionBridge({ askQuestions: async () => { phoneCalls++; return {} } }),
+  })
+  bridge.attach()
+  const handler = ctx.listeners[0].cb
+  const web = { answers: [{ id: 'q1', selected: ['no'] }] }
+  const question = REQUEST.questions[0]
+  for (const webOnly of [
+    { ...question, intent: { kind: 'approval', approve: 'yes', reject: 'no' } },
+    { ...question, intent: { kind: 'plan-review', approve: 'yes' } },
+    { ...question, options: [] },
+  ]) {
+    assert.equal(await handler({ questions: [question, webOnly] }, () => web), web)
+  }
+  assert.equal(phoneCalls, 0)
+})
+
+test('native questions: an unanswered phone question does not close the Web question', async () => {
+  const ctx = fakeWaterfallCtx()
+  const web = deferred()
+  const bridge = createNativeQuestionBridge({
+    ctx,
+    questionBridge: fakeQuestionBridge({ askQuestions: async () => ({ results: [{ answered: false }] }) }),
+  })
+  bridge.attach()
+  let settled = false
+  const result = ctx.listeners[0].cb(REQUEST, () => web.promise).then((value) => { settled = true; return value })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(settled, false)
+  const answer = { answers: [{ id: 'q1', selected: ['no'] }] }
+  web.resolve(answer)
+  assert.equal(await result, answer)
 })
 
 // ---------- waterfall 拦截器契约（race 韧性 / 清扫闸 / 子上下文生命周期） ----------

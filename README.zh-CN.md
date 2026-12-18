@@ -4,7 +4,7 @@
 
 <div align="center">
 
-# dsh-notifier
+# dsh-notifier-telegram
 
 **Your agent, in your pocket.**
 
@@ -13,16 +13,14 @@
 [English](README.md) · [快速指南](docs/guide.md) · [排障](docs/TROUBLESHOOTING.md) · [兼容性](docs/compatibility-matrix.md)
 
 <p>
-  <a href="https://www.npmjs.com/package/dsh-notifier"><img src="https://img.shields.io/npm/v/dsh-notifier?style=flat-square&logo=npm&logoColor=white" alt="npm version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square" alt="MIT license"></a>
-  <a href="https://dshfind.com/zh/plugins/THEWOLFWALKER/dsh-notifier?ref=badge"><img src="https://dshfind.com/api/badge/THEWOLFWALKER/dsh-notifier?lang=zh" alt="dshfind"></a>
 </p>
 
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/tests-2011-brightgreen" alt="2011 个测试">
-  `dsh-notifier@0.13.1` · test/ 2011 个测试 · 2011 个自动化契约测试
+  <img src="https://img.shields.io/badge/tests-2071-brightgreen" alt="2071 个测试">
+  `dsh-notifier-telegram@0.13.2` · test/ 2071 个测试 · 2071 个自动化契约测试
 </p>
 
 ## 它解决什么
@@ -55,23 +53,15 @@ dsh-notifier 是 DeepSeek Harness 的通知与远程操作层。最核心的使�
 
 ## 安装
 
-### 一句话让 AI 帮你装
-
-把下面这句话发给**能操作当前机器终端**的 AI / Agent：
-
-> 请帮我在这台机器上安装或升级 **dsh-notifier 最新稳定版**。先自动识别当前正在使用的 DSH profile 和现有安装来源，确认 DSH / Node 版本兼容，并保护已有配置；不要修改无关插件，也不要打印任何 Token / Secret。使用官方发布包完成安装，重启对应 DSH Host 一次，确认实际安装版本和 **「通知与控制」** 入口，最后把你执行过的命令、结果和仍存在的异常汇报给我。项目：`https://github.com/THEWOLFWALKER/dsh-notifier`
-
-更完整、适合直接交给 Codex / Claude Code / Cursor / 终端 Agent 的版本见：[AI 安装指南](docs/AI_INSTALL.md)。
-
-### 自己安装
+这是基于 [THEWOLFWALKER/dsh-notifier](https://github.com/THEWOLFWALKER/dsh-notifier) 的社区分支，目标为 DSH Web `0.3.0-rc.1`。安装本分支的发布包，不要用 `dsh-notifier@latest`。迁移前请备份配置和数据目录；先停止宿主并删除旧的 `dsh-notifier` 组合包，不要同时启用两个版本。
 
 ```bash
-dsh plugin add dsh-notifier@latest --profile <profile名>
+dsh plugin --profile web add https://github.com/truemoroz/dsh-notifier/releases/download/telegram-v0.13.2/dsh-notifier-telegram-0.13.2.tgz --ignore-scripts
 ```
 
-安装后重启 DSH 一次，让新的 Host 插件和 `client.js` 装载。然后：
+将 `web` 替换为实际的 Web profile 名称。旧配置仍使用 `dsh-notifier` 行 ID。详见 [Telegram 配置（英文）](README.md#telegram-fork-setup)。
 
-1. 从 DSH 侧栏打开 **「通知与控制」**，或进入 **Plugins → dsh-notifier**；
+1. 重启后，从 DSH 侧栏打开 **「通知与控制」**，或在 Plugins 中找到 `dsh-notifier-telegram`；
 2. 选一个你已经在用的通知渠道；
 3. 填凭证，点 **「保存并测试」**；
 4. 如果提供方只确认 API 已接受请求，而没有端到端 receipt，请到手机实际确认；“provider accepted”不会被写成“确认送达”。

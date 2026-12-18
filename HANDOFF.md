@@ -1,5 +1,7 @@
 # dsh-notifier 当前交接快照
 
+**Telegram fork 0.13.2:** targets DSH Web `0.3.0-rc.1`; source is based on upstream `v0.13.1`. The fork uses `dsh-notifier-telegram` as its package name and keeps the `dsh-notifier` profile row. See the [Telegram setup](README.md#telegram-fork-setup) for migration and test scope. The release notes below describe upstream history.
+
 > **v0.13.1 发布收口（2026-09-26）**：`dev` 已完成管理台 i18n、公开能力证据边界、npm 包文档白名单与高风险复核；本版本按正式流程推进 `dev → main`、tag、GitHub Release 与 npm 发布。全量 `npm test` 为 **2011 tests / 2011 pass / 0 fail / 0 skip**，`npm run verify:release` 通过。真实 DSH 真机、provider 账号与真实投递回执未在本次收口中新增验证，继续保持 open，见 `docs/memory/risks.md`。
 
 更新时间：2026-09-26。当前发行线 **v0.13.1**：canonical outbound config、Native/Admin 服务收敛、provider handshake/deadline、durable cursor、epoch/revision 生命周期、structured RPC errors、ErrorBoundary、管理台双语资源、证据边界与 npm payload 白名单均已落地并通过契约回归。npm、`main`、tag 与 GitHub Release 按本次 release closeout 收口，外部 provider/真机证据仍以 `docs/memory/risks.md` 为准。
@@ -8,7 +10,7 @@
 
 上一发布线：**R5（v0.9.5，已收口 1531 tests）**：按 2026-08 审查线 80 项问题清单累计完成 70 项修复（另 G-19 取证登记不改码；9 项登记不修：G-35/36/37 结构债、S-01/03/08/09/10/15，见 TECHNICAL_DEBT/risks）。R1（v0.9.1，21 项）：W1 钉钉 Stream 协议 G-01/02/10/23/24/42、W2 码点分段 G-03/22/40、W3 命令矩阵 G-04/06/25/33/43/52/65、W4 管理台审计 G-05/41、W5 合并窗路由键 G-51/48/49。R2（v0.9.2，12 项）：W6 出站投递语义 G-50/08/09/56、W7 错误可见性 G-53/54、W8 token 与网关生命周期 G-11/55/29/07/21/12。R3（v0.9.3，4 项）：W9 安全中危 S-02/S-05/S-06/S-07。R4（v0.9.4，27 项）：W10 配置校验与渠道枚举收敛（G-13/S-12/G-61/62/63/64/G-32/G-38/G-39/G-45/G-28，提交 `5a06dac`）；W11 入站生命周期（G-15 bus priority + G-46 合成键 60s 短窗，提交 `6036706`；G-16 重启失效告知/G-17 飞书 TTL/G-18 去重键分离/G-26 非文本静默/G-27 单调 seq/G-30/31 过期码不计锁出/G-34 文本线 5min 抑制，提交 `01c20ec`；G-19 证据不足仅登记 `docs/memory/risks.md` 不改码）；W12 存储与状态（G-20 铸造原子写/G-47 覆盖行 30d/G-44 坏键清洗/G-14 出站视图热投递冷/S-14 resolve 前态/S-04 权限自检，提交 `28cbd75`）。R5（v0.9.5，W13）：G-57 脚本重命名 channel-selfcheck、G-58 mock 保真（qq error/半帧/超时 + public 超时 + 分层原则）、G-59 三新套件（health/escalation/pairing）、G-60 命令清单 11 条 + accountId 排障、S-11 hook-server 排除出包、S-13 optionalDeps 精确锁定。全部为 mock/contract 证据，协议类修复未经真机验证（缺口记 `docs/memory/risks.md`）。
 
-| 测试 | `npm test` **2011 tests**（2011 pass，0 fail，0 skip；默认 hermetic network boundary） |
+| 测试 | `npm test` **2071 tests** (hermetic network boundary) |
 
 ## 下一位开发者从这里开始
 

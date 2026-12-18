@@ -204,3 +204,34 @@ test('host events: selectHostEventContext describes current first, then root, el
   assert.equal(selectHostEventContext({ root }).source, 'root')
   assert.equal(selectHostEventContext({}).source, 'current')
 })
+
+test('host events: Cordis 4.2 root symbol is honored without reading removed ctx.root', () => {
+  const rootSymbol = Symbol.for('cordis.root')
+  const rootCalls = []
+  const root = {
+    on(event, listener, options) { rootCalls.push({ event, options }); return () => {} },
+  }
+  root[rootSymbol] = root
+  const ctx = {
+    [rootSymbol]: root,
+    on() { throw new Error('scoped registration fault') },
+  }
+  // Reading ctx.root on a Cordis 4.2 proxy throws; the symbol path must not touch it.
+  Object.defineProperty(ctx, 'root', {
+    get() { throw new Error('cannot get property "root" without inject') },
+  })
+  const registrar = createHostEventRegistrar(ctx, () => {})
+  const dispose = registrar.on('session/event', () => {})
+  assert.equal(typeof dispose, 'function')
+  assert.equal(rootCalls.length, 1)
+  assert.equal(registrar.snapshot().context, 'root')
+})
+
+test('host events: a throwing ctx getter never escapes host-event setup', () => {
+  const ctx = new Proxy({}, {
+    get() { throw new Error('cannot get property without inject') },
+  })
+  const registrar = createHostEventRegistrar(ctx, () => {})
+  assert.equal(registrar.on('session/event', () => {}), undefined)
+  assert.equal(registrar.snapshot().context, 'current')
+})

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.13.2] — Telegram fork
+
+- Port the Telegram inbox from the earlier local build. Authorized forwards are stored in the same archive format, never interpreted as commands or agent input, and can be read with `telegram_inbox`.
+- Add true-idle notifications and compact Telegram session titles. Replying directly to a question card can select an option or submit custom text without sending a conversation prompt.
+- Keep native plan-review and approval questions in Web instead of bridging them as ordinary Telegram questions.
+- Keep the legacy `modelTools: false` and `approval.routerEnabled: false` options so that upgrading does not turn on outgoing model notifications or remote approvals that were disabled.
+- Adapt the plugin to DSH `0.3.0-rc.1` and Cordis `4.2.0`.
+
 ## [0.13.1] - 2026-09-26（v0.13 follow-up release）
 
 本次补丁发行收口 v0.13 后续验证与公开交付边界：管理台补齐中英文资源表与安全内联序列化，公开投递能力改为证据边界表述，npm 白名单覆盖 README 文档/图片并加入包内容回归；高风险专项复核同步完成。

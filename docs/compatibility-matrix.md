@@ -1,6 +1,6 @@
 # Optional SDK and DSH host compatibility matrix
 
-Snapshot: 2026-09-25.
+Snapshot: 2026-12-18.
 
 This document separates three evidence levels:
 
@@ -31,20 +31,23 @@ No optional SDK is a production runtime dependency.
 Declared peer range:
 
 ```text
-0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2
+0.3.0-rc.1
 ```
 
-The optional peer marker is `@deepseek-ai/dsh-session`. `scripts/verify-host-compat.mjs` keeps the peer range, matrix and package compatibility metadata aligned.
+`engines.dsh` is the authoritative compatibility range (`0.3.0-rc.1`). The optional
+peer marker is `@deepseek-ai/dsh-session`; `scripts/verify-host-compat.mjs` keeps the
+peer range, matrix and package compatibility metadata aligned.
 
 | DSH | Core Session/Message seams | Native client dependency/slot seams | Native Control Surface evidence | Evidence level |
 |---|---|---|---|---|
-| `0.1.7-alpha.1` | compatible with the v0.11/v0.12 host contract set | connection / locale / renderer / layout / sidebar / plugin-manager packages present; global panel slots exist | plugin activated; control route returned 200; 28-channel projection; `dsh-notifier/client.js` in client-module manifest and served | **host smoke verified** |
-| `0.1.7-alpha.2` | source/artifact seams verified | required client packages present | not claimed as a fresh real-host visual walkthrough in v0.12 release evidence | **contract/source verified** |
-| `0.1.7-rc.1` | source/artifact seams verified | required client packages present | not claimed as a fresh real-host visual walkthrough in v0.12 release evidence | **contract/source verified** |
-| `0.1.7-rc.2` | compatible with current Session/Message contract | required client packages/slots present | Sidebar/Main render, setup wizard, save/test, 28 channels, Hot Apply and fail-closed invalid save exercised in real Host | **host smoke + visual/interaction verified** |
-| `0.1.0-rc.6` | historical only | current Native surface not re-certified | old historical plugin verification only | **unverified for v0.12** |
+| `0.3.0-rc.1` | Cordis 4.2 root symbol; `agents.get` live-root + Session origin; `sessionTitle.get`; `subagents.waitForTreeWork`; `user-questions/request`; `connection.rpc.handle` | connection / locale / renderer / layout / sidebar / plugin-manager packages present | core Host activation with required services; Native client module metadata unchanged; empty-channel fixture | **contract/fixture verified** |
+| `0.1.7-alpha.1` | historical only; pre-`engines.dsh` / pre-Cordis-4.2 host | old client packages present | previous release evidence only | **unverified for 0.3.0-rc.1** |
+| `0.1.7-alpha.2` | historical only | old client packages present | previous release evidence only | **unverified for 0.3.0-rc.1** |
+| `0.1.7-rc.1` | historical only | old client packages present | previous release evidence only | **unverified for 0.3.0-rc.1** |
+| `0.1.7-rc.2` | historical only | old client packages present | previous release evidence only | **unverified for 0.3.0-rc.1** |
+| `0.1.0-rc.6` | historical only | current Native surface not re-certified | old historical plugin verification only | **unverified** |
 
-Peer range: `0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2`.
+Peer range: `0.3.0-rc.1`. `engines.dsh`: `0.3.0-rc.1`.
 
 No row is `real-device-verified`; every row is source/artifact or host-smoke evidence.
 
@@ -54,8 +57,8 @@ File admission requires the Host AttachmentStore capability `attachments.saveFil
 legacy host that exposes the attachment service but not `saveFile` is outside the current
 file-inbound support boundary: the plugin fails closed, does not pass a remote URL into the
 Session, and emits a bounded diagnostic in both Chinese and English. The current supported
-host matrix above is the 0.1.7 family; the older 0.1.1-rc.2 shape is retained as a
-compatibility risk, not as a supported target.
+host matrix above is `0.3.0-rc.1`; the older 0.1.7 and 0.1.1-rc.2 shapes are retained as
+compatibility risks, not as supported targets.
 
 The closed #36 follow-up now has one real QQ C2C file-download sample: the URL used
 `grouptalk.c2c.qq.com`, returned HTTP 200 without redirect or authentication, used
@@ -73,10 +76,11 @@ Machine-readable block (the source of truth for `scripts/verify-host-compat.mjs`
 {
   "peerPackage": "@deepseek-ai/dsh-session",
   "runtimes": [
-    { "version": "0.1.7-alpha.1", "status": "verified", "tag": "dsh-v0.1.7-alpha.1" },
-    { "version": "0.1.7-alpha.2", "status": "verified", "tag": "dsh-v0.1.7-alpha.2" },
-    { "version": "0.1.7-rc.1", "status": "verified", "tag": "dsh-v0.1.7-rc.1" },
-    { "version": "0.1.7-rc.2", "status": "verified", "tag": "dsh-v0.1.7-rc.2" },
+    { "version": "0.3.0-rc.1", "status": "verified", "tag": "dsh-v0.3.0-rc.1" },
+    { "version": "0.1.7-alpha.1", "status": "unverified", "tag": null },
+    { "version": "0.1.7-alpha.2", "status": "unverified", "tag": null },
+    { "version": "0.1.7-rc.1", "status": "unverified", "tag": null },
+    { "version": "0.1.7-rc.2", "status": "unverified", "tag": null },
     { "version": "0.1.0-rc.6", "status": "unverified", "tag": null }
   ]
 }
@@ -86,7 +90,7 @@ Machine-readable block (the source of truth for `scripts/verify-host-compat.mjs`
 
 The intended logical channel is `/dsh-notifier`.
 
-On the real `0.1.7-rc.2` web profile, `ctx.connection.rpc.handle` could not own the route because its owner context lacked the required `webServer` injection. v0.12 therefore uses a guarded fallback that mounts the same authenticated request envelope on the Host web server seam, applying Connection admission/trust rules. Headless/no-webServer profiles degrade without crashing the notifier runtime.
+On the historical `0.1.7-rc.2` web profile, `ctx.connection.rpc.handle` could not own the route because its owner context lacked the required `webServer` injection. The guarded web-server fallback remains for that shape. On `0.3.0-rc.1`, the Connection RPC channel is preferred and `connection`/`webServer` are optional runtime injections; headless/no-webServer profiles activate the core plugin and degrade without crashing the notifier runtime.
 
 This is a host-integration fact, not a reason to expose the loopback Admin API to Native.
 

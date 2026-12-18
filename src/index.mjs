@@ -9,6 +9,7 @@ import { resolveAdminToken } from './assembly/admin-token.mjs'
 import { resolveInboundSignals } from './assembly/inbound-signals.mjs'
 import { createNotifier } from './notify.mjs'
 import { createEventListener } from './event-listener.mjs'
+import { isLiveRoot } from './live-root.mjs'
 import { registerNotifyTool, registerNotifyTestTool } from './tool-register.mjs'
 import { createLedger, yesterdayWindow } from './ledger.mjs'
 // 阶段 4/5：inbound 回传栈（远程审批 + 会话路由）
@@ -18,6 +19,7 @@ import { createTokenVault } from './inbound/tokens.mjs'
 import { createIdentity } from './inbound/identity.mjs'
 import { createPairing } from './inbound/pairing.mjs'
 import { createInboundBus } from './inbound/bus.mjs'
+import { createTelegramInbox, registerTelegramInboxTool } from './inbound/telegram-inbox.mjs'
 import { createInboundChannelRegistry } from './assembly/inbound-channels.mjs'
 import { disposeAll } from './assembly/lifecycle.mjs'
 import { registerApprovalHandler } from './approval/router.mjs'
@@ -60,7 +62,10 @@ import { registerControlSurfaceRpc } from './control-surface/rpc.mjs'
 import { stringsOf } from './strings.mjs'
 
 export const name = 'dsh-notifier'
-export const inject = ['tools', 'agents', 'connection']
+// Core host services required at activation. Web-only Native Control Surface
+// services (`connection`, `webServer`) attach through an optional ctx.inject
+// below so headless/no-webServer profiles still activate.
+export const inject = ['tools', 'agents', 'sessionTitle', 'subagents']
 
 /** 返回已解析配置（供测试与其它插件复用）。 */
 export function apply(ctx, config = {}) {
@@ -399,14 +404,16 @@ export function apply(ctx, config = {}) {
     interactive: () => interactiveRaw,
     onHostEvents: (registrar) => { hostEventsRegistrar = registrar }, // 诊断快照外泄（提交7）
   }))
-  const disposeTool = registerNotifyTool(ctx, notifier, {
-    rateLimitPerMinute: resolved.toolRateLimitPerMinute,
-    router,
-    channelTypes: () => outboundSource.types(),
-  })
-  if (disposeTool != null) disposers.push(disposeTool)
-  const disposeTestTool = registerNotifyTestTool(ctx, notifier, { rateLimitPerMinute: resolved.toolRateLimitPerMinute, strings })
-  if (disposeTestTool != null) disposers.push(disposeTestTool)
+  if (config.modelTools !== false) {
+    const disposeTool = registerNotifyTool(ctx, notifier, {
+      rateLimitPerMinute: resolved.toolRateLimitPerMinute,
+      router,
+      channelTypes: () => outboundSource.types(),
+    })
+    if (disposeTool != null) disposers.push(disposeTool)
+    const disposeTestTool = registerNotifyTestTool(ctx, notifier, { rateLimitPerMinute: resolved.toolRateLimitPerMinute, strings })
+    if (disposeTestTool != null) disposers.push(disposeTestTool)
+  }
 
   // 启动期晨报：昨日有记录且今天还没发过 → 推一次摘要（passive 级，走正常路由）。
   // Commit20：守卫必须看 **digest.enabled**（ledgerEnabled），而非「账本存在」——账本现在
@@ -579,6 +586,14 @@ export function apply(ctx, config = {}) {
     busRef = bus
     disposers.push(() => bus.dispose())
 
+    const telegramInbox = inboundBotToken === '' ? null : createTelegramInbox(`${stateDir}/telegram-inbox.json`)
+    if (telegramInbox !== null && tgRaw.inboxTool !== false) {
+      const disposeInbox = registerTelegramInboxTool(ctx, telegramInbox, {
+        isAllowed: (userId, accountId) => bus.allows('telegram', userId, accountId),
+      })
+      if (disposeInbox != null) disposers.push(disposeInbox)
+    }
+
     // v0.5 动作分发器：vault/store 之后创建（无环），telegram/feishu 按钮回调消费。
     // 内置白名单仅 turn/cancel——权限面与 /stop 命令完全等价（永无任意代码执行）。
     const actions = createActionDispatcher({ vault, store, logger, control }, strings)
@@ -604,6 +619,7 @@ export function apply(ctx, config = {}) {
     // Control Core、审批、提问和会话语义仍由各自模块持有。
     const channelRegistry = createInboundChannelRegistry({
       inboundBotToken,
+      telegramInbox,
       tgRaw,
       notifyChatIds,
       feishuOk,
@@ -637,25 +653,26 @@ export function apply(ctx, config = {}) {
 
     // v0.6.1：路由注册同样逐个守护——审批/会话路由炸了只丢对应能力，
     // 不能拖垮整块 inbound 栈（interactiveRaw 赋值移进 try 之前保持语义）。
-    let disposeApproval = () => {}
-    try {
-      disposeApproval = registerApprovalHandler({
-        ctx,
-        notifier,
-        bus,
-        vault,
-        store,
-        identity, // CRACK-003 编号回复归属校验：owner 才能代决非本人卡片
-        control,
-        interactive: interactiveInstances,
-        approvalConfig: approvalRaw,
-        router, // v0.3.2 审批分流：request.agent 可解析时只发绑定通道（quiet 对审批不生效）
-        redaction: resolved.redaction, // S-05：审批推送 reason 按 minimal/extended 决定是否打码
-        logger,
-      }, strings)
-      disposers.push(disposeApproval)
-    } catch (error) {
-      warn(`approval 路由装配失败，已跳过（inbound 通道不受影响）: ${error instanceof Error ? error.message : String(error)}`)
+    if (approvalRaw.routerEnabled !== false) {
+      try {
+        const disposeApproval = registerApprovalHandler({
+          ctx,
+          notifier,
+          bus,
+          vault,
+          store,
+          identity, // CRACK-003 编号回复归属校验：owner 才能代决非本人卡片
+          control,
+          interactive: interactiveInstances,
+          approvalConfig: approvalRaw,
+          router, // v0.3.2 审批分流：request.agent 可解析时只发绑定通道（quiet 对审批不生效）
+          redaction: resolved.redaction, // S-05：审批推送 reason 按 minimal/extended 决定是否打码
+          logger,
+        }, strings)
+        disposers.push(disposeApproval)
+      } catch (error) {
+        warn(`approval 路由装配失败，已跳过（inbound 通道不受影响）: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
 
     // v0.5：通道全部挂载后才暴露交互实例列表（eventListener 的 pushActionCard 每次
@@ -673,6 +690,7 @@ export function apply(ctx, config = {}) {
           vault,
           store,
           notifier,
+          sessionTitle: ctx.sessionTitle,
           identity, // CRACK-004 hint 兜底编号回复归属闸：仅该渠道 owner 可代答，缺失 fail-closed
           control,
           interactive: () => interactiveRaw, // 惰性 getter：桥体每次裁决取最新实例表
@@ -699,7 +717,8 @@ export function apply(ctx, config = {}) {
           ctx,
           questionBridge: questionsBridge,
           logger,
-          canDeliver: () => Array.isArray(interactiveRaw) && interactiveRaw.length > 0,
+          canDeliver: (request) => resolved.questions.remoteEnabled && interactiveRaw.length > 0
+            && isLiveRoot(ctx, request?.agent),
         })
         disposers.push(() => nativeBridge.dispose())
         const reportNativeBridge = () => {

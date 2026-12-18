@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 test('package root exposes only the stable DSH plugin contract', async () => {
-  const entry = await import('dsh-notifier')
+  const entry = await import('dsh-notifier-telegram')
   assert.deepEqual(Object.keys(entry).sort(), ['apply', 'inject', 'name'])
   assert.equal('createStore' in entry, false)
   assert.equal('createTokenVault' in entry, false)
@@ -10,7 +10,7 @@ test('package root exposes only the stable DSH plugin contract', async () => {
 })
 
 test('internal constructors require the explicit internal export', async () => {
-  const internal = await import('dsh-notifier/internal')
+  const internal = await import('dsh-notifier-telegram/internal')
   assert.equal(typeof internal.createStore, 'function')
   assert.equal(typeof internal.createPublicFacade, 'function')
 })

@@ -4,7 +4,7 @@
 
 <div align="center">
 
-# dsh-notifier
+# dsh-notifier-telegram
 
 **Your agent, in your pocket.**
 
@@ -13,16 +13,16 @@ Bring DeepSeek Harness to your phone: notifications, approvals, questions, remot
 [简体中文](README.zh-CN.md) · [Quick Guide](docs/guide.en.md) · [Troubleshooting](docs/TROUBLESHOOTING.en.md) · [Compatibility](docs/compatibility-matrix.md)
 
 <p>
-  <a href="https://www.npmjs.com/package/dsh-notifier"><img src="https://img.shields.io/npm/v/dsh-notifier?style=flat-square&logo=npm&logoColor=white" alt="npm version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square" alt="MIT license"></a>
-  <a href="https://dshfind.com/en/plugins/THEWOLFWALKER/dsh-notifier?ref=badge"><img src="https://dshfind.com/api/badge/THEWOLFWALKER/dsh-notifier?lang=en" alt="dshfind"></a>
 </p>
 
 </div>
 
+> **Telegram fork for DSH Web 0.3.0-rc.1.** This community fork is based on [THEWOLFWALKER/dsh-notifier](https://github.com/THEWOLFWALKER/dsh-notifier). The upstream npm package does not contain the fork's Telegram inbox.
+
 <p align="center">
-  <img src="https://img.shields.io/badge/tests-2011-brightgreen" alt="2011 tests">
-  `dsh-notifier@0.13.1` · test/ 2011 tests · 2011 automated contract tests
+  <img src="https://img.shields.io/badge/tests-2071-brightgreen" alt="2071 tests">
+  `dsh-notifier-telegram@0.13.2` · test/ 2071 tests · 2071 automated contract tests
 </p>
 
 ## What it does
@@ -55,23 +55,27 @@ These are viewport-sized captures of the local Admin Console. The gallery covers
 
 ## Install
 
-### Ask an AI to install it for you
+### Telegram fork setup
 
-Copy this sentence to an AI/agent that can operate your terminal:
+Use the fork's release artifact, not `dsh-notifier@latest`. If replacing upstream Notifier or an older local build, back up the profile configuration and Notifier data directory first. Stop the host and remove the old `dsh-notifier` bundle before adding the fork: the two bundles have the same profile row ID, and only one process should poll a Telegram bot token. Keep credentials private; do not copy them into a repository or attach them to an issue.
 
-> Install or upgrade the latest stable **dsh-notifier** on this machine. First detect the active DSH profile and current install source, verify the installed DSH/Node versions are compatible, and preserve the existing configuration. Do not modify unrelated plugins or print any token/secret. Install from the official package, restart the relevant DSH Host once, verify the actual installed version and the **Notify & Control** entry, then report the commands you ran, the result, and any remaining problem. Project: `https://github.com/THEWOLFWALKER/dsh-notifier`
-
-The full AI installation procedure is in [AI_INSTALL.en.md](docs/AI_INSTALL.en.md).
-
-### Install manually
-
-```bash
-dsh plugin add dsh-notifier@latest --profile <profile-name>
+```sh
+dsh plugin --profile web add https://github.com/truemoroz/dsh-notifier/releases/download/telegram-v0.13.2/dsh-notifier-telegram-0.13.2.tgz --ignore-scripts
 ```
 
-Restart DSH once so the new Host plugin and `client.js` are loaded. Then:
+Replace `web` with the name of your Web profile. Telegram does not require optional dependency build scripts. When migrating, restore your configuration under the same `dsh-notifier` row ID and start the host again.
 
-1. Open **Notify & Control** from the DSH sidebar, or **Plugins → dsh-notifier**.
+`lang: en` selects English bot replies. With Telegram inbound configured, a forward from an allowed sender is saved but not delivered to an agent. Ask a DSH session to read your Telegram inbox to use it. A normal message or pasted text does not carry Telegram's forward metadata and still follows the bot's normal conversation routing.
+
+The inbox is shared by sessions in the profile. It stores message text, available origin metadata, and attachment references locally in `telegram-inbox.json`; it does not download attachments. The agent reads it only on request. Set `inbound.telegram.inboxTool: false` to hide the model tool while keeping intake enabled. Keep the upstream approval setting disabled if you do not want remote approval; legacy profiles can retain `approval.routerEnabled: false`. `modelTools: false` disables the outgoing `notify` and `notify_test` tools, not the inbox.
+
+For quiet operation, use `events.idle: { enabled: true, afterMs: 30000 }` and switch off `events.turnStart`, `events.turnEnd`, `events.longRunning`, and `events.stall`. Idle notifications wait for the main session and its delegated work; meow-memory maintenance alone does not produce one. `questions.webFirstMs` controls the delay before a supported Web question is sent to Telegram; set it to `0` to send immediately.
+
+Reply directly to a Telegram question card with an option number, the exact option label, or your own text. The reply applies only to that card in the original bot account and chat. Telegram sends multi-select questions as numbered text rather than cards. Plan reviews, native approval questions, and questions without a supported choice list stay in Web.
+
+### Configure channels
+
+1. Open **Notify & Control** from the DSH sidebar, or find `dsh-notifier-telegram` in Plugins.
 2. Choose a channel you already use.
 3. Enter its credentials and choose **Save and test**.
 4. If the provider only confirms API acceptance, verify the message on your device; a provider acceptance is not presented as end-to-end delivery proof.

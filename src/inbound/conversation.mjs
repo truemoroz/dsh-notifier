@@ -28,6 +28,7 @@ import {
   MAX_INBOUND_ATTACHMENTS_TOTAL_BYTES,
 } from './message.mjs'
 import { readAttachments, admitInboundImage, admitInboundFile, buildRemoteUserMessage } from '../host/messages.mjs'
+import { isLiveRoot } from '../live-root.mjs'
 
 const DEFAULT_MERGE_WINDOW_MS = 1500
 export const MAX_MERGE_KEYS = 256
@@ -1132,26 +1133,16 @@ say(t.helpLines.join('\n'))
     return (agent !== null && typeof agent === 'object' && agent.id !== undefined) ? agent : null
   }
   // 只追踪根 agent：后台 subagent 同样触发 agent/created，若不滤掉会把投递目标
-  // 劫持到 subagent 会话。宿主暴露 ctx.agents.roots() 时用它判定；老宿主无此 API
-  // 则退化为全量追踪（与修复前行为一致，仅解包修复生效）。
-  const rootIds = () => {
-    try {
-      const roots = ctx?.agents?.roots?.()
-      return (roots !== null && typeof roots === 'object') ? roots : null
-    } catch { return null }
-  }
+  // 劫持到 subagent 会话。DSH 0.3.0 已移除 agents.roots()/isOwnedBy()，以
+  // agents.get() 的精确存活实例 + Session origin 判定（live-root helper）。
   const trackAgent = (payload) => {
     const agent = payloadAgent(payload)
     if (agent === null) return
-    const roots = rootIds()
-    if (roots !== null) {
-      const ids = (Array.isArray(roots) ? roots : Object.values(roots)).map((a) => a?.id)
-      if (!ids.includes(agent.id)) return // subagent：不劫持默认投递目标
-    }
+    if (!isLiveRoot(ctx, agent)) return
     latestSessionId = agent.id
   }
   try {
-    disposers.push(ctx.on('agent/created', trackAgent))
+    disposers.push(ctx.on('agent/created', trackAgent, { global: true }))
   } catch { /* 宿主无此事件：默认绑定不可用，仍可 /bind */ }
   try {
     disposers.push(ctx.on('agent/disposed', (payload) => {
@@ -1159,7 +1150,7 @@ say(t.helpLines.join('\n'))
       if (agent !== null && agent.id === latestSessionId) latestSessionId = null
       // 显式绑定到该 agent 的用户下次投递会收到「会话不存在」回执并自行 /bind，
       // 不在此清绑定：store 里的绑定在 agent 重启（同 id resume）后仍然有效。
-    }))
+    }, { global: true }))
   } catch { /* 同上 */ }
 
   return () => {
